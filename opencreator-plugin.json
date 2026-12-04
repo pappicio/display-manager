@@ -2,7 +2,7 @@
 {
   "id": "display-manager",
   "name": "OpenCreator Display Manager",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Switch between HelixScreen and GrumpyScreen using Klipper macros. Tunneled mode is not supported or tested, and no support is provided for its use in Tunneled mode.",
   "startup": [
     {

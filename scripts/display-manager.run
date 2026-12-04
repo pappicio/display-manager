@@ -153,6 +153,23 @@ except Exception:
             ;;
     esac
 
+    # Screen programs on the Creator cannot resolve .local names:
+    # hand them the current IPv4 (retry while mDNS starts at boot).
+    case "$REMOTE_HOST" in
+        *[!0-9.]*)
+            TRIES=0
+            while :; do
+                ADDRESS="$(/opt/bin/avahi-resolve-host-name -4 "$REMOTE_HOST" 2>/dev/null |
+                    awk 'NR==1 {print $2}')"
+                [ -n "$ADDRESS" ] && break
+                TRIES=$((TRIES + 1))
+                [ "$TRIES" -lt 12 ] || return 1
+                sleep 5
+            done
+            REMOTE_HOST="$ADDRESS"
+            ;;
+    esac
+
     printf '%s' "$REMOTE_HOST"
 }
 
