@@ -163,7 +163,7 @@ except Exception:
                     awk 'NR==1 {print $2}')"
                 [ -n "$ADDRESS" ] && break
                 TRIES=$((TRIES + 1))
-                [ "$TRIES" -lt 12 ] || return 1
+                [ "$TRIES" -lt "${1:-12}" ] || return 1
                 sleep 5
             done
             REMOTE_HOST="$ADDRESS"
@@ -182,6 +182,26 @@ if [ "$MODE" = "tunneled" ]; then
 else
     MOONRAKER_HOST="127.0.0.1"
 fi
+
+# In tunneled mode follow the SBC if its address changes: one lookup, and the
+# screen is restarted only for a new address. A silent SBC changes nothing.
+IP_CHECK_SECONDS=60
+IP_CHECK_COUNT=0
+
+check_remote_address() {
+    [ "$MODE" = "tunneled" ] || return 0
+
+    IP_CHECK_COUNT=$((IP_CHECK_COUNT + 1))
+    [ "$IP_CHECK_COUNT" -ge "$IP_CHECK_SECONDS" ] || return 0
+    IP_CHECK_COUNT=0
+
+    NEW_HOST="$(get_remote_host 1)" || return 0
+    [ -n "$NEW_HOST" ] && [ "$NEW_HOST" != "$MOONRAKER_HOST" ] || return 0
+
+    log "External Host address changed: $MOONRAKER_HOST -> $NEW_HOST"
+    MOONRAKER_HOST="$NEW_HOST"
+    CURRENT=""  # the main loop restarts the screen
+}
 
 log "Display Manager started: mode=$MODE Moonraker=$MOONRAKER_HOST:7125"
 
@@ -446,6 +466,8 @@ cleanup() {
 trap cleanup INT TERM
 
 while :; do
+
+    check_remote_address
 
     DESIRED="$(read_screen)"
 
