@@ -23,9 +23,7 @@ def remove(path, begin, end):
     a, b = text.count(begin), text.count(end)
 
     if a != b or a > 1:
-        raise SystemExit(
-            f"Invalid markers in {path}; file left untouched"
-        )
+        raise SystemExit(f"Invalid markers in {path}; file left untouched")
 
     if a:
         pos = text.index(begin)
@@ -39,13 +37,23 @@ remove(
 )
 
 remove(
+    config / "my-printer.cfg",
+    "# BEGIN display-manager include",
+    "# END display-manager include",
+)
+
+# Clean up only this plugin's possible legacy block.
+remove(
     config / "printer.base.cfg",
     "# BEGIN display-manager include",
     "# END display-manager include",
 )
 
+# Do not remove [include my-printer.cfg] from printer.cfg:
+# it is shared by other plugins and user configuration.
+
 print("[Display Manager] Own macros and include removed.")
-print("[Display Manager] Shared oc-macros.cfg preserved.")
+print("[Display Manager] Shared configuration preserved.")
 PY
 
 echo "[Display Manager] Restoring original startup scripts..."

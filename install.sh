@@ -219,7 +219,9 @@ from pathlib import Path
 
 config = Path(sys.argv[1])
 macros = config / "oc-macros.cfg"
-printer = config / "printer.base.cfg"
+printer = config / "printer.cfg"
+my_printer = config / "my-printer.cfg"
+base = config / "printer.base.cfg"
 
 begin = "# BEGIN display-manager"
 end = "# END display-manager"
@@ -252,63 +254,106 @@ include = """# BEGIN display-manager include
 [include oc-macros.cfg]
 # END display-manager include"""
 
-def update(path, start, finish, replacement, conflicts=()):
-    text = path.read_text() if path.exists() else ""
-    a, b = text.count(start), text.count(finish)
+def read(path):
+    return path.read_text() if path.is_file() else ""
 
+def marker_state(text, start, finish, path):
+    a, b = text.count(start), text.count(finish)
     if a != b or a > 1:
         raise SystemExit(f"Invalid markers in {path}")
-
     if a:
         pos = text.index(start)
         endpos = text.index(finish, pos) + len(finish)
-        text = text[:pos] + replacement + text[endpos:]
-    else:
-        for pattern, name in conflicts:
-            if re.search(pattern, text, re.M):
-                raise SystemExit(
-                    f"{name} already exists outside managed block in {path}"
-                )
+        return text[:pos] + text[endpos:], True
+    return text, False
 
-        if text and not text.endswith("\n"):
-            text += "\n"
-        if text:
-            text += "\n"
-        text += replacement + "\n"
-
-    path.write_text(text)
-
-config.mkdir(parents=True, exist_ok=True)
-
-update(macros, begin, end, block, [
-    (r"^\[gcode_shell_command\s+switch_grumpy\]", "switch_grumpy"),
-    (r"^\[gcode_shell_command\s+switch_helix\]", "switch_helix"),
-    (r"^\[gcode_macro\s+SCREEN_GRUMPY\]", "SCREEN_GRUMPY"),
-    (r"^\[gcode_macro\s+SCREEN_HELIX\]", "SCREEN_HELIX"),
-])
-
-if not printer.is_file():
-    raise SystemExit(f"Missing {printer}")
-
-text = printer.read_text()
-a, b = text.count(ibegin), text.count(iend)
-
-if a != b or a > 1:
-    raise SystemExit(f"Invalid include markers in {printer}")
-
-if a:
-    pos = text.index(ibegin)
-    endpos = text.index(iend, pos) + len(iend)
-    text = text[:pos] + include + text[endpos:]
-elif not re.search(r"^\s*\[include\s+oc-macros\.cfg\s*\]", text, re.M):
+def append_block(text, replacement):
     if text and not text.endswith("\n"):
         text += "\n"
     if text:
         text += "\n"
-    text += include + "\n"
+    return text + replacement + "\n"
 
-printer.write_text(text)
-print("[OK] Klipper macros installed.")
+config.mkdir(parents=True, exist_ok=True)
+
+# The destination must exist before any configuration is written.
+my_printer.touch(exist_ok=True)
+
+# Update Display Manager's own macro block.
+text = read(macros)
+text, found = marker_state(text, begin, end, macros)
+
+if not found:
+    conflicts = (
+        r"^\[gcode_shell_command\s+switch_grumpy\]",
+        r"^\[gcode_shell_command\s+switch_helix\]",
+        r"^\[gcode_macro\s+SCREEN_GRUMPY\]",
+        r"^\[gcode_macro\s+SCREEN_HELIX\]",
+    )
+    for pattern in conflicts:
+        if re.search(pattern, text, re.M):
+            raise SystemExit(f"Display Manager macro already exists outside its managed block in {macros}")
+    text = append_block(text, block)
+else:
+    text = append_block(text, block) if not text.strip() else (
+        text[:text.find("\n", 0)] + text[text.find("\n", 0):]
+    )
+    # Restore the managed block at its original location.
+    original = read(macros)
+    pos = original.index(begin)
+    endpos = original.index(end, pos) + len(end)
+    text = original[:pos] + block + original[endpos:]
+
+macros.write_text(text)
+
+# Ensure the managed include exists in my-printer.cfg.
+text = read(my_printer)
+text, found = marker_state(text, ibegin, iend, my_printer)
+
+if found:
+    pos = read(my_printer).index(ibegin)
+    original = read(my_printer)
+    endpos = original.index(iend, pos) + len(iend)
+    text = original[:pos] + include + original[endpos:]
+elif not re.search(r"^\s*\[include\s+oc-macros\.cfg\s*\]", text, re.M):
+    text = append_block(text, include)
+
+my_printer.write_text(text)
+
+# Remove only the old Display Manager include block from printer.base.cfg.
+if base.is_file():
+    old_text = read(base)
+    cleaned, found = marker_state(old_text, ibegin, iend, base)
+    if found:
+        if not re.search(r"^\s*\[include\s+oc-macros\.cfg\s*\]", read(my_printer), re.M):
+            raise SystemExit("Destination include is missing; legacy block was not removed")
+        base.write_text(cleaned)
+
+# Ensure the shared my-printer.cfg include exists exactly once,
+# immediately before the SAVE_CONFIG block.
+if not printer.is_file():
+    raise SystemExit(f"Missing {printer}")
+
+text = read(printer)
+pattern = r"(?im)^\s*\[include\s+my-printer\.cfg\s*\]\s*(?:#.*)?$"
+matches = list(re.finditer(pattern, text))
+
+if len(matches) > 1:
+    raise SystemExit(f"Duplicate [include my-printer.cfg] entries in {printer}")
+
+if not matches:
+    save_config = re.search(r"(?m)^#\*#.*SAVE_CONFIG", text)
+    insertion = "[include my-printer.cfg]\n\n"
+    if save_config:
+        text = text[:save_config.start()] + insertion + text[save_config.start():]
+    else:
+        text = append_block(text, insertion.rstrip())
+    printer.write_text(text)
+
+print("[OK] Display Manager macros installed.")
+print("[OK] Include managed in my-printer.cfg.")
+print("[OK] Shared printer.cfg include verified.")
+print("[OK] Legacy Display Manager include removed from printer.base.cfg, if present.")
 PY
 
 echo
