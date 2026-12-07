@@ -218,15 +218,11 @@ import sys
 from pathlib import Path
 
 config = Path(sys.argv[1])
-macros = config / "oc-macros.cfg"
 printer = config / "printer.cfg"
 my_printer = config / "my-printer.cfg"
-base = config / "printer.base.cfg"
 
 begin = "# BEGIN display-manager"
 end = "# END display-manager"
-ibegin = "# BEGIN display-manager include"
-iend = "# END display-manager include"
 
 block = """# BEGIN display-manager
 [gcode_shell_command switch_grumpy]
@@ -250,96 +246,98 @@ gcode:
     RUN_SHELL_COMMAND CMD=switch_helix
 # END display-manager"""
 
-include = """# BEGIN display-manager include
-[include oc-macros.cfg]
-# END display-manager include"""
-
 def read(path):
     return path.read_text() if path.is_file() else ""
 
-def find_block(text, start, finish, path):
-    # whole-line match: "# BEGIN display-manager" is a prefix of the include marker
-    a = list(re.finditer(r"(?m)^%s[ \t]*$" % re.escape(start), text))
-    b = list(re.finditer(r"(?m)^%s[ \t]*$" % re.escape(finish), text))
-    if len(a) != len(b) or len(a) > 1 or (a and a[0].start() > b[0].start()):
-        raise SystemExit(f"Invalid markers in {path}")
-    return (a[0].start(), b[0].end()) if a else None
+def find_block(content, path):
+    starts = list(re.finditer(r"(?m)^%s[ \\t]*$" % re.escape(begin), content))
+    ends = list(re.finditer(r"(?m)^%s[ \\t]*$" % re.escape(end), content))
+    if len(starts) != len(ends) or len(starts) > 1:
+        raise SystemExit(f"Invalid or duplicate Display Manager markers in {path}")
+    if starts and starts[0].start() > ends[0].start():
+        raise SystemExit(f"Invalid Display Manager marker order in {path}")
+    return (starts[0].start(), ends[0].end()) if starts else None
 
-def append_block(text, new):
-    text = text.rstrip("\n")
-    return (text + "\n\n" if text else "") + new + "\n"
+def append_block(content, addition):
+    content = content.rstrip("\\n")
+    return (content + "\\n\\n" if content else "") + addition + "\\n"
 
-def replace(text, span, new):
-    return text[:span[0]] + new + text[span[1]:]
+def replace_block(content, span, addition):
+    return content[:span[0]] + addition + content[span[1]:]
 
-config.mkdir(parents=True, exist_ok=True)
-my_printer.touch(exist_ok=True)
-
-# New destination: the macro block lives in my-printer.cfg.
-mine = read(my_printer)
-span = find_block(mine, begin, end, my_printer)
-outside = replace(mine, span, "") if span else mine
-if re.search(r"(?m)^\[(gcode_shell_command\s+switch_(grumpy|helix)|gcode_macro\s+SCREEN_(GRUMPY|HELIX))\]", outside):
-    raise SystemExit(f"Display Manager macro already exists outside its managed block in {my_printer}")
-
-# Migration from oc-macros.cfg: take our block out of it.
-old = read(macros)
-ospan = find_block(old, begin, end, macros)
-if ospan:
-    old = replace(old, ospan, "")
-
-# Drop our old include blocks. Keep a plain include if oc-macros.cfg holds other things.
-for path in (my_printer, base):
-    if path == my_printer:
-        text = mine
-    elif path.is_file():
-        text = read(path)
-    else:
-        continue
-    ispan = find_block(text, ibegin, iend, path)
-    if ispan:
-        text = replace(text, ispan, "[include oc-macros.cfg]" if old.strip() else "")
-    if path == my_printer:
-        mine = text
-    elif ispan:
-        path.write_text(text)
-
-span = find_block(mine, begin, end, my_printer)
-mine = replace(mine, span, block) if span else append_block(mine, block)
-my_printer.write_text(mine)
-
-if ospan:
-    used = any(re.search(r"(?m)^\s*\[include\s+oc-macros\.cfg\s*\]", read(f)) for f in config.glob("*.cfg"))
-    if old.strip() or used:
-        macros.write_text(old)
-    else:
-        macros.unlink()
-
-# Ensure the shared my-printer.cfg include exists exactly once,
-# immediately before the SAVE_CONFIG block.
+# Validate printer.cfg before changing either configuration file.
 if not printer.is_file():
     raise SystemExit(f"Missing {printer}")
 
-text = read(printer)
-pattern = r"(?im)^\s*\[include\s+my-printer\.cfg\s*\]\s*(?:#.*)?$"
-matches = list(re.finditer(pattern, text))
+config.mkdir(parents=True, exist_ok=True)
 
-if len(matches) > 1:
+# Create my-printer.cfg when it does not exist.
+my_printer.touch(exist_ok=True)
+mine = read(my_printer)
+
+# Refuse to overwrite similarly named macros outside our managed block.
+span = find_block(mine, my_printer)
+outside = replace_block(mine, span, "") if span else mine
+if re.search(
+    r"(?m)^\\[(gcode_shell_command\\s+switch_(grumpy|helix)|"
+    r"gcode_macro\\s+SCREEN_(GRUMPY|HELIX))\\]",
+    outside,
+):
+    raise SystemExit(
+        f"Display Manager macro already exists outside its managed block in {my_printer}"
+    )
+
+# Write/update all Display Manager macros only in my-printer.cfg.
+mine = replace_block(mine, span, block) if span else append_block(mine, block)
+my_printer.write_text(mine)
+
+# Remove obsolete oc-macros.cfg includes from configuration files, then
+# delete the obsolete file itself.
+old_include_pattern = re.compile(
+    r"(?im)^[ \\t]*\\[include[ \\t]+oc-macros\\.cfg[ \\t]*\\]"
+    r"(?:[ \\t]*#.*)?[ \\t]*(?:\\n|$)"
+)
+for cfg_file in config.rglob("*.cfg"):
+    if cfg_file == my_printer:
+        content = mine
+    elif cfg_file.is_file():
+        content = read(cfg_file)
+    else:
+        continue
+    cleaned = old_include_pattern.sub("", content)
+    if cleaned != content:
+        cfg_file.write_text(cleaned)
+        print(f"[OK] Removed obsolete oc-macros.cfg include from {cfg_file}")
+
+obsolete_macros = config / "oc-macros.cfg"
+if obsolete_macros.is_file() or obsolete_macros.is_symlink():
+    obsolete_macros.unlink()
+    print(f"[OK] Deleted obsolete file: {obsolete_macros}")
+
+# Ensure exactly one include in printer.cfg. If missing, insert it before
+# Klipper's autogenerated custom configuration (#*#), or append it otherwise.
+printer_text = read(printer)
+include_pattern = (
+    r"(?im)^[ \\t]*\\[include[ \\t]+my-printer\\.cfg[ \\t]*\\]"
+    r"(?:[ \\t]*#.*)?[ \\t]*$"
+)
+includes = list(re.finditer(include_pattern, printer_text))
+
+if len(includes) > 1:
     raise SystemExit(f"Duplicate [include my-printer.cfg] entries in {printer}")
 
-if not matches:
-    save_config = re.search(r"(?m)^#\*#.*SAVE_CONFIG", text)
-    insertion = "[include my-printer.cfg]\n\n"
-    if save_config:
-        text = text[:save_config.start()] + insertion + text[save_config.start():]
+if not includes:
+    custom_config = re.search(r"(?m)^[ \\t]*#\\*#", printer_text)
+    insertion = "[include my-printer.cfg]\\n\\n"
+    if custom_config:
+        printer_text = printer_text[:custom_config.start()] + insertion + printer_text[custom_config.start():]
     else:
-        text = append_block(text, insertion.rstrip())
-    printer.write_text(text)
+        printer_text = append_block(printer_text, insertion.rstrip())
+    printer.write_text(printer_text)
 
-print("[OK] Display Manager macros installed.")
-print("[OK] Macro block written in my-printer.cfg.")
-print("[OK] Shared printer.cfg include verified.")
-print("[OK] Old oc-macros.cfg block and includes removed, if present.")
+print("[OK] Display Manager macros installed in my-printer.cfg.")
+print("[OK] my-printer.cfg include verified in printer.cfg.")
+print("[OK] Obsolete oc-macros.cfg includes removed and file deleted if present.")
 PY
 
 echo
