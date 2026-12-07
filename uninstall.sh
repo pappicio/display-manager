@@ -1,3 +1,50 @@
+#!/opt/bin/sh
+set -eu
+
+CONFIG_DIR="${OC_CONFIG_DIR:-/usr/data/opencreator/klipper/config}"
+PLUGIN_DATA="${OC_PLUGIN_DATA:?OC_PLUGIN_DATA is not set}"
+STARTUP_DIR="/usr/data/opencreator/startup/scripts"
+PYTHON="/usr/data/python-hf/bin/python3"
+
+echo "[Display Manager] Removing plugin configuration..."
+
+"$PYTHON" - "$CONFIG_DIR" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+config = Path(sys.argv[1])
+
+
+def remove_managed_block(path, begin, end):
+    """Remove one marker-delimited block (marker lines matched exactly)."""
+    if not path.is_file():
+        return
+    text = path.read_text()
+    starts = list(re.finditer(r"(?m)^%s[ \t]*\n?" % re.escape(begin), text))
+    ends = list(re.finditer(r"(?m)^%s[ \t]*\n?" % re.escape(end), text))
+    if len(starts) != len(ends) or len(starts) > 1:
+        raise SystemExit(f"Invalid markers in {path}; file left untouched")
+    if not starts:
+        return
+    if starts[0].start() > ends[0].start():
+        raise SystemExit(f"Invalid marker order in {path}; file left untouched")
+    cleaned = text[:starts[0].start()] + text[ends[0].end():]
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
+    path.write_text(cleaned)
+    print(f"[OK] Removed {begin} block from {path}")
+
+
+# Display Manager macros live in my-printer.cfg.
+remove_managed_block(
+    config / "my-printer.cfg",
+    "# BEGIN display-manager",
+    "# END display-manager",
+)
+
+# Remove obsolete oc-macros.cfg includes from every configuration file.
+old_include = re.compile(
+    r"(?im)^[ \t]*\[include[ \t]+oc-macros\.cfg[ \t]*\]"
     r"(?:[ \t]*#.*)?[ \t]*(?:\n|$)"
 )
 for cfg_file in config.rglob("*.cfg"):
