@@ -10,6 +10,7 @@ PYTHON="/usr/data/python-hf/bin/python3"
 echo "[Display Manager] Removing plugin configuration..."
 
 "$PYTHON" - "$CONFIG_DIR" <<'PY'
+import re
 import sys
 from pathlib import Path
 
@@ -18,36 +19,20 @@ config = Path(sys.argv[1])
 def remove(path, begin, end):
     if not path.is_file():
         return
-
     text = path.read_text()
-    a, b = text.count(begin), text.count(end)
-
-    if a != b or a > 1:
+    a = list(re.finditer(r"(?m)^%s[ \t]*$" % re.escape(begin), text))
+    b = list(re.finditer(r"(?m)^%s[ \t]*$" % re.escape(end), text))
+    if len(a) != len(b) or len(a) > 1 or (a and a[0].start() > b[0].start()):
         raise SystemExit(f"Invalid markers in {path}; file left untouched")
-
     if a:
-        pos = text.index(begin)
-        endpos = text.index(end, pos) + len(end)
-        path.write_text(text[:pos] + text[endpos:])
+        path.write_text(text[:a[0].start()] + text[b[0].end():].lstrip("\n"))
 
-remove(
-    config / "oc-macros.cfg",
-    "# BEGIN display-manager",
-    "# END display-manager",
-)
+remove(config / "my-printer.cfg", "# BEGIN display-manager", "# END display-manager")
 
-remove(
-    config / "my-printer.cfg",
-    "# BEGIN display-manager include",
-    "# END display-manager include",
-)
-
-# Clean up only this plugin's possible legacy block.
-remove(
-    config / "printer.base.cfg",
-    "# BEGIN display-manager include",
-    "# END display-manager include",
-)
+# Leftovers of older versions.
+remove(config / "oc-macros.cfg", "# BEGIN display-manager", "# END display-manager")
+for name in ("my-printer.cfg", "printer.base.cfg"):
+    remove(config / name, "# BEGIN display-manager include", "# END display-manager include")
 
 # Do not remove [include my-printer.cfg] from printer.cfg:
 # it is shared by other plugins and user configuration.

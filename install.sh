@@ -28,7 +28,7 @@ HELIX_DIR="/usr/data/helixscreen"
 HELIX_BIN="$HELIX_DIR/bin/helix-screen"
 HELIX_URL="https://github.com/prestonbrown/helixscreen/releases/download/v1.1.0-rc.4/helixscreen-k1-v1.1.0-rc.4.tar.gz"
 
-SOURCE="$PLUGIN_DIR/scripts/display-manager.sh"
+SOURCE="$PLUGIN_DIR/scripts/display-manager.run"
 SUPERVISOR_SOURCE="$PLUGIN_DIR/scripts/display-manager-supervisor.py"
 
 LEGACY_DIR="/usr/data/opencreator/startup/scripts"
@@ -257,77 +257,63 @@ include = """# BEGIN display-manager include
 def read(path):
     return path.read_text() if path.is_file() else ""
 
-def marker_state(text, start, finish, path):
-    a, b = text.count(start), text.count(finish)
-    if a != b or a > 1:
+def find_block(text, start, finish, path):
+    # whole-line match: "# BEGIN display-manager" is a prefix of the include marker
+    a = list(re.finditer(r"(?m)^%s[ \t]*$" % re.escape(start), text))
+    b = list(re.finditer(r"(?m)^%s[ \t]*$" % re.escape(finish), text))
+    if len(a) != len(b) or len(a) > 1 or (a and a[0].start() > b[0].start()):
         raise SystemExit(f"Invalid markers in {path}")
-    if a:
-        pos = text.index(start)
-        endpos = text.index(finish, pos) + len(finish)
-        return text[:pos] + text[endpos:], True
-    return text, False
+    return (a[0].start(), b[0].end()) if a else None
 
-def append_block(text, replacement):
-    if text and not text.endswith("\n"):
-        text += "\n"
-    if text:
-        text += "\n"
-    return text + replacement + "\n"
+def append_block(text, new):
+    text = text.rstrip("\n")
+    return (text + "\n\n" if text else "") + new + "\n"
+
+def replace(text, span, new):
+    return text[:span[0]] + new + text[span[1]:]
 
 config.mkdir(parents=True, exist_ok=True)
-
-# The destination must exist before any configuration is written.
 my_printer.touch(exist_ok=True)
 
-# Update Display Manager's own macro block.
-text = read(macros)
-text, found = marker_state(text, begin, end, macros)
+# New destination: the macro block lives in my-printer.cfg.
+mine = read(my_printer)
+span = find_block(mine, begin, end, my_printer)
+outside = replace(mine, span, "") if span else mine
+if re.search(r"(?m)^\[(gcode_shell_command\s+switch_(grumpy|helix)|gcode_macro\s+SCREEN_(GRUMPY|HELIX))\]", outside):
+    raise SystemExit(f"Display Manager macro already exists outside its managed block in {my_printer}")
 
-if not found:
-    conflicts = (
-        r"^\[gcode_shell_command\s+switch_grumpy\]",
-        r"^\[gcode_shell_command\s+switch_helix\]",
-        r"^\[gcode_macro\s+SCREEN_GRUMPY\]",
-        r"^\[gcode_macro\s+SCREEN_HELIX\]",
-    )
-    for pattern in conflicts:
-        if re.search(pattern, text, re.M):
-            raise SystemExit(f"Display Manager macro already exists outside its managed block in {macros}")
-    text = append_block(text, block)
-else:
-    text = append_block(text, block) if not text.strip() else (
-        text[:text.find("\n", 0)] + text[text.find("\n", 0):]
-    )
-    # Restore the managed block at its original location.
-    original = read(macros)
-    pos = original.index(begin)
-    endpos = original.index(end, pos) + len(end)
-    text = original[:pos] + block + original[endpos:]
+# Migration from oc-macros.cfg: take our block out of it.
+old = read(macros)
+ospan = find_block(old, begin, end, macros)
+if ospan:
+    old = replace(old, ospan, "")
 
-macros.write_text(text)
+# Drop our old include blocks. Keep a plain include if oc-macros.cfg holds other things.
+for path in (my_printer, base):
+    if path == my_printer:
+        text = mine
+    elif path.is_file():
+        text = read(path)
+    else:
+        continue
+    ispan = find_block(text, ibegin, iend, path)
+    if ispan:
+        text = replace(text, ispan, "[include oc-macros.cfg]" if old.strip() else "")
+    if path == my_printer:
+        mine = text
+    elif ispan:
+        path.write_text(text)
 
-# Ensure the managed include exists in my-printer.cfg.
-text = read(my_printer)
-text, found = marker_state(text, ibegin, iend, my_printer)
+span = find_block(mine, begin, end, my_printer)
+mine = replace(mine, span, block) if span else append_block(mine, block)
+my_printer.write_text(mine)
 
-if found:
-    pos = read(my_printer).index(ibegin)
-    original = read(my_printer)
-    endpos = original.index(iend, pos) + len(iend)
-    text = original[:pos] + include + original[endpos:]
-elif not re.search(r"^\s*\[include\s+oc-macros\.cfg\s*\]", text, re.M):
-    text = append_block(text, include)
-
-my_printer.write_text(text)
-
-# Remove only the old Display Manager include block from printer.base.cfg.
-if base.is_file():
-    old_text = read(base)
-    cleaned, found = marker_state(old_text, ibegin, iend, base)
-    if found:
-        if not re.search(r"^\s*\[include\s+oc-macros\.cfg\s*\]", read(my_printer), re.M):
-            raise SystemExit("Destination include is missing; legacy block was not removed")
-        base.write_text(cleaned)
+if ospan:
+    used = any(re.search(r"(?m)^\s*\[include\s+oc-macros\.cfg\s*\]", read(f)) for f in config.glob("*.cfg"))
+    if old.strip() or used:
+        macros.write_text(old)
+    else:
+        macros.unlink()
 
 # Ensure the shared my-printer.cfg include exists exactly once,
 # immediately before the SAVE_CONFIG block.
@@ -351,9 +337,9 @@ if not matches:
     printer.write_text(text)
 
 print("[OK] Display Manager macros installed.")
-print("[OK] Include managed in my-printer.cfg.")
+print("[OK] Macro block written in my-printer.cfg.")
 print("[OK] Shared printer.cfg include verified.")
-print("[OK] Legacy Display Manager include removed from printer.base.cfg, if present.")
+print("[OK] Old oc-macros.cfg block and includes removed, if present.")
 PY
 
 echo
