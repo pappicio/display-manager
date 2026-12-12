@@ -270,3 +270,12 @@
 
 
 
+
+
+## Build (supervisor in C)
+
+The resident supervisor is C (src/display_manager_supervisor.c, libc only):
+
+    make CROSS_COMPILE=/path/to/mips-xburst2-linux-gnu-
+
+This produces scripts/display-manager-supervisor. scripts/display-manager-supervisor.sh is only a loader that execs it.

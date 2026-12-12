@@ -29,7 +29,7 @@ HELIX_BIN="$HELIX_DIR/bin/helix-screen"
 HELIX_URL="https://github.com/prestonbrown/helixscreen/releases/download/v1.1.0-rc.4/helixscreen-k1-v1.1.0-rc.4.tar.gz"
 
 SOURCE="$PLUGIN_DIR/scripts/display-manager.run"
-SUPERVISOR_SOURCE="$PLUGIN_DIR/scripts/display-manager-supervisor.py"
+SUPERVISOR_SOURCE="$PLUGIN_DIR/scripts/display-manager-supervisor"
 
 LEGACY_DIR="/usr/data/opencreator/startup/scripts"
 LEGACY_BACKUP_DIR="$PLUGIN_DATA/legacy-startup"
@@ -40,12 +40,14 @@ echo
 echo "========== DISPLAY MANAGER INSTALLER =========="
 
 # Validate native plugin files.
-for FILE in "$SOURCE" "$SUPERVISOR_SOURCE"; do
+for FILE in "$SOURCE" "$SUPERVISOR_SOURCE" "$PLUGIN_DIR/scripts/display-manager-supervisor.sh"; do
     if [ ! -f "$FILE" ]; then
         echo "[ERROR] Missing $FILE"
+        [ "$FILE" = "$SUPERVISOR_SOURCE" ] && echo "        Build it with 'make' (see README) and copy it into scripts/."
         exit 1
     fi
 done
+chmod 755 "$SUPERVISOR_SOURCE" "$PLUGIN_DIR/scripts/display-manager-supervisor.sh"
 
 [ -x "$PYTHON" ] || {
     echo "[ERROR] Python interpreter not found: $PYTHON"
