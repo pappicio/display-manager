@@ -14,6 +14,7 @@ GRUMPY="/usr/data/grumpyscreen/grumpyscreen"
 GRUMPY_DEFAULT="/usr/data/grumpyscreen/grumpyscreen.cfg"
 GRUMPY_CONFIG_DIR="$OPENCREATOR/klipper/config"
 GRUMPY_CFG="$GRUMPY_CONFIG_DIR/grumpyscreen.cfg"
+GRUMPY_THUMBS="/usr/data/grumpyscreen/thumbnails"
 
 HELIX_DIR="/usr/data/helixscreen"
 HELIX_LAUNCHER="$HELIX_DIR/bin/helix-launcher.sh"
@@ -234,7 +235,15 @@ prepare_grumpy() {
 
     TMP="${CFG}.tmp"
 
-    awk -v host="$MOONRAKER_HOST" '
+    # Grumpy needs thumbnail_path (and an existing folder) to show previews
+    # when Moonraker is remote (Tunneled mode).
+    mkdir -p "$GRUMPY_THUMBS" || log "WARNING: Cannot create $GRUMPY_THUMBS"
+    ADD_THUMB=1
+    if awk '/^\[moonraker\][[:space:]]*$/ {s=1; next} /^\[/ {s=0} s && /^[[:space:]]*thumbnail_path[[:space:]]*:[[:space:]]*[^[:space:]#]/ {f=1} END {exit f ? 0 : 1}' "$CFG"; then
+        ADD_THUMB=0
+    fi
+
+    awk -v host="$MOONRAKER_HOST" -v thumbs="$GRUMPY_THUMBS" -v addthumb="$ADD_THUMB" '
         /^\[moonraker\][[:space:]]*$/ {
             section=1
             print
@@ -246,7 +255,14 @@ prepare_grumpy() {
         section && /^[[:space:]]*host[[:space:]]*:/ {
             sub(/host:[[:space:]]*[^[:space:]#]+/, "host: " host)
             found=1
+            print
+            if (addthumb == 1)
+                print "thumbnail_path: " thumbs
+            next
         }
+
+        # An empty thumbnail_path counts as missing: drop it (re-added above).
+        section && /^[[:space:]]*thumbnail_path[[:space:]]*:[[:space:]]*(#.*)?$/ { next }
 
         { print }
 
