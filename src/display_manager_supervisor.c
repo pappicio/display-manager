@@ -4,7 +4,9 @@
  * C port of scripts/display-manager-supervisor.py (same behaviour and log
  * messages, no resident Python interpreter).  It keeps
  * scripts/display-manager.run alive, and before every (re)start and on
- * exit it cleans up leftover GrumpyScreen / HelixScreen processes.
+ * exit it cleans up a leftover manager.  The screens (HappyScreen,
+ * GrumpyScreen, HelixScreen) are never touched: they run under OpenCreator's
+ * startup scripts and are switched only by oc-switchscreen.
  *
  * Build: see ../Makefile  ->  scripts/display-manager-supervisor
  */
@@ -44,13 +46,7 @@ static char manager[PATH_MAX + 32];
 
 static const char *const patterns[] = {
     "display-manager.sh",
-    "40-grumpyscreen.sh",
-    "41-helixscreen.sh",
-    "/usr/data/grumpyscreen/grumpyscreen",
-    "/usr/data/helixscreen/bin/helix-launcher.sh",
-    "/usr/data/helixscreen/bin/helix-watchdog",
-    "/usr/data/helixscreen/bin/helix-screen",
-    "/usr/data/helixscreen/bin/helix-splash",
+    "display-manager.run",
     NULL,
 };
 
@@ -145,14 +141,14 @@ static int get_processes(struct proc *out, int max)
     return count;
 }
 
-static void cleanup_displays(void)
+static void cleanup_managers(void)
 {
     struct proc procs[MAX_PROCS], rest[MAX_PROCS];
     int n, i, left;
 
     n = get_processes(procs, MAX_PROCS);
     if (n == 0) {
-        log_msg("Nessun processo residuo dei display");
+        log_msg("Nessun Display Manager residuo");
         return;
     }
 
@@ -182,7 +178,7 @@ static void cleanup_displays(void)
         snprintf(list + len, sizeof(list) - len, "]");
         log_msg("ATTENZIONE: processi ancora presenti: %s", list);
     } else {
-        log_msg("Pulizia display completata");
+        log_msg("Pulizia completata");
     }
 }
 
@@ -286,7 +282,7 @@ static void cleanup_all(void)
         child = -1;
     }
 
-    cleanup_displays();
+    cleanup_managers();
     remove_own_pid_file();
     log_msg("Supervisor arrestato");
 }
@@ -334,7 +330,7 @@ int main(int argc, char **argv)
         }
 
         log_msg("Preparazione avvio Display Manager");
-        cleanup_displays();
+        cleanup_managers();
 
         child = spawn_manager();
         if (child < 0) {
@@ -360,7 +356,7 @@ int main(int argc, char **argv)
         }
         child = -1;
 
-        cleanup_displays();
+        cleanup_managers();
         sleep(3);
     }
 

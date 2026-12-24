@@ -36,11 +36,14 @@ LEGACY_BACKUP_DIR="$PLUGIN_DATA/legacy-startup"
 
 SHARED_SCRIPTS="/usr/data/opencreator/scripts"
 
+HAPPY_BIN="/usr/data/happyscreen/happyscreen"
+SWITCHSCREEN="/usr/data/opencreator/startup/commands/oc-switchscreen"
+
 echo
 echo "========== DISPLAY MANAGER INSTALLER =========="
 
 # Validate native plugin files.
-for FILE in "$SOURCE" "$SUPERVISOR_SOURCE" "$PLUGIN_DIR/scripts/display-manager-supervisor.sh"; do
+for FILE in "$SOURCE" "$SUPERVISOR_SOURCE" "$PLUGIN_DIR/scripts/display-manager-supervisor.sh" "$PLUGIN_DIR/scripts/restore-startup.sh"; do
     if [ ! -f "$FILE" ]; then
         echo "[ERROR] Missing $FILE"
         [ "$FILE" = "$SUPERVISOR_SOURCE" ] && echo "        Build it with 'make' (see README) and copy it into scripts/."
@@ -57,9 +60,26 @@ chmod 755 "$SUPERVISOR_SOURCE" "$PLUGIN_DIR/scripts/display-manager-supervisor.s
 echo "[OK] Native plugin files verified."
 
 echo
+echo "========== OPENCREATOR SCREEN SCRIPTS =========="
+
+# Older versions moved the screens' startup scripts away; oc-switchscreen needs them.
+OC_PLUGIN_DIR="$PLUGIN_DIR" OC_PLUGIN_DATA="$PLUGIN_DATA" sh "$PLUGIN_DIR/scripts/restore-startup.sh"
+
+# Every switch goes through oc-switchscreen (with HappyScreen support).
+if grep -q 'happyscreen' "$SWITCHSCREEN" 2>/dev/null; then
+    echo "[OK] oc-switchscreen: $SWITCHSCREEN"
+elif [ "${1:-}" = "--update" ]; then
+    echo "[WARNING] oc-switchscreen is missing or too old: update OpenCreator."
+    echo "          Until then the current screen works, but it cannot be switched."
+else
+    echo "[ERROR] oc-switchscreen is missing or too old. Update OpenCreator, then retry."
+    exit 1
+fi
+
+echo
 echo "========== GRUMPYSCREEN =========="
 
-if [ -x "$GRUMPY_BIN" ]; then
+if [ -f "$GRUMPY_BIN" ]; then
     echo "[OK] GrumpyScreen already exists: $GRUMPY_BIN"
 else
     echo "[MISSING] GrumpyScreen not found."
@@ -155,7 +175,7 @@ with tempfile.TemporaryDirectory(prefix="grumpy-") as tmp:
 PY
 fi
 
-if [ ! -x "$GRUMPY_BIN" ]; then
+if [ ! -f "$GRUMPY_BIN" ]; then
     echo "[ERROR] GrumpyScreen verification failed."
     exit 1
 fi
@@ -165,7 +185,7 @@ echo "[OK] GrumpyScreen verified."
 echo
 echo "========== HELIXSCREEN =========="
 
-if [ -x "$HELIX_BIN" ]; then
+if [ -f "$HELIX_BIN" ]; then
     echo "[OK] HelixScreen already exists: $HELIX_BIN"
 else
     echo "[MISSING] HelixScreen not found."
@@ -204,12 +224,21 @@ else
     echo "[OK] HelixScreen installed successfully."
 fi
 
-if [ ! -x "$HELIX_BIN" ]; then
+if [ ! -f "$HELIX_BIN" ]; then
     echo "[ERROR] HelixScreen verification failed: $HELIX_BIN"
     exit 1
 fi
 
 echo "[OK] HelixScreen verified."
+
+echo
+echo "========== HAPPYSCREEN =========="
+
+if [ -f "$HAPPY_BIN" ]; then
+    echo "[OK] HappyScreen already exists: $HAPPY_BIN"
+else
+    echo "[INFO] HappyScreen is not installed: oc-switchscreen downloads it at the first switch."
+fi
 
 echo
 echo "========== KLIPPER CONFIGURATION =========="
@@ -237,6 +266,11 @@ command: sh -c "echo helix > /usr/data/opencreator/screen"
 timeout: 5.
 verbose: False
 
+[gcode_shell_command switch_happy]
+command: sh -c "echo happy > /usr/data/opencreator/screen"
+timeout: 5.
+verbose: False
+
 [gcode_macro SCREEN_GRUMPY]
 description: Switch to GrumpyScreen
 gcode:
@@ -246,6 +280,11 @@ gcode:
 description: Switch to HelixScreen
 gcode:
     RUN_SHELL_COMMAND CMD=switch_helix
+
+[gcode_macro SCREEN_HAPPY]
+description: Switch to HappyScreen
+gcode:
+    RUN_SHELL_COMMAND CMD=switch_happy
 # END display-manager"""
 
 def read(path):
@@ -281,8 +320,8 @@ mine = read(my_printer)
 span = find_block(mine, my_printer)
 outside = replace_block(mine, span, "") if span else mine
 if re.search(
-    r"(?m)^\[(gcode_shell_command\s+switch_(grumpy|helix)|"
-    r"gcode_macro\s+SCREEN_(GRUMPY|HELIX))\]",
+    r"(?m)^\[(gcode_shell_command\s+switch_(grumpy|helix|happy)|"
+    r"gcode_macro\s+SCREEN_(GRUMPY|HELIX|HAPPY))\]",
     outside,
 ):
     raise SystemExit(
@@ -342,32 +381,13 @@ print("[OK] my-printer.cfg include verified in printer.cfg.")
 print("[OK] Obsolete oc-macros.cfg includes removed and file deleted if present.")
 PY
 
-echo
-echo "========== LEGACY STARTUP MIGRATION =========="
-
-mkdir -p "$LEGACY_BACKUP_DIR"
-
+# The startup scripts are back in place: the old backups are not needed.
 for FILE in 40-grumpyscreen.sh 41-helixscreen.sh; do
-    SOURCE_FILE="$LEGACY_DIR/$FILE"
-    BACKUP_FILE="$LEGACY_BACKUP_DIR/$FILE"
-
-    # Migrate backups created by the previous installer.
-    OLD_BACKUP="$PLUGIN_DIR/$FILE.bak"
-
-    if [ -f "$OLD_BACKUP" ] && [ ! -e "$BACKUP_FILE" ]; then
-        mv "$OLD_BACKUP" "$BACKUP_FILE"
-        echo "[OK] Migrated previous backup: $FILE"
-    fi
-
-    if [ -f "$SOURCE_FILE" ]; then
-        if [ ! -e "$BACKUP_FILE" ]; then
-            mv "$SOURCE_FILE" "$BACKUP_FILE"
-            echo "[OK] Archived legacy startup script: $FILE"
-        else
-            echo "[WARNING] Existing backup preserved; legacy script left untouched: $FILE"
-        fi
+    if [ -f "$LEGACY_DIR/$FILE" ]; then
+        rm -f "$PLUGIN_DIR/$FILE.bak" "$LEGACY_BACKUP_DIR/$FILE"
     fi
 done
+rmdir "$LEGACY_BACKUP_DIR" 2>/dev/null || true
 
 echo
 echo "========== LEGACY SCRIPT CLEANUP =========="
@@ -393,7 +413,7 @@ echo "[OK] GrumpyScreen: $GRUMPY_BIN"
 echo "[OK] HelixScreen: $HELIX_BIN"
 echo "[OK] Display Manager source: $SOURCE"
 echo "[OK] Supervisor source: $SUPERVISOR_SOURCE"
-echo "[OK] Legacy startup backups: $LEGACY_BACKUP_DIR"
+echo "[OK] Screens switched by: $SWITCHSCREEN"
 echo "[OK] No files copied to opencreator/scripts."
 echo "[OK] OpenCreator will start the native service from the manifest."
 echo

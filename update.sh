@@ -3,4 +3,5 @@ set -eu
 
 PLUGIN_DIR="${OC_PLUGIN_DIR:-$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)}"
 
-exec "$PLUGIN_DIR/install.sh" --update
+# via sh: git may hand install.sh over without its executable bit
+exec sh "$PLUGIN_DIR/install.sh" --update

@@ -1,79 +1,39 @@
 
 
 #!/opt/bin/sh
+# Keeps the touchscreen named in /usr/data/opencreator/screen on.
+# oc-switchscreen (OpenCreator) does every switch; the screens run under
+# OpenCreator's own startup scripts (40/41/42), not under this manager, which
+# only watches the file, keeps it true, and points the screen at Moonraker.
+
+# Not in the plugin folder: the screens started from here inherit it.
+cd /
 
 OPENCREATOR="/usr/data/opencreator"
 SCREEN_FILE="$OPENCREATOR/screen"
+INSTALL_STATE="$OPENCREATOR/install.json"
+SWITCHSCREEN="$OPENCREATOR/startup/commands/oc-switchscreen"
 PID_FILE="/tmp/oc-display-manager.pid"
 
 PLUGIN_DIR="$OPENCREATOR/plugins/display-manager"
 STARTUP_SCRIPTS="$OPENCREATOR/startup/scripts"
 API_CONFIG="$OPENCREATOR/api-server.json"
+CONFIG_DIR="$OPENCREATOR/klipper/config"
+HELIX_SETTINGS="/usr/data/helixscreen/config/settings.json"
 
-GRUMPY="/usr/data/grumpyscreen/grumpyscreen"
-GRUMPY_DEFAULT="/usr/data/grumpyscreen/grumpyscreen.cfg"
-GRUMPY_CONFIG_DIR="$OPENCREATOR/klipper/config"
-GRUMPY_CFG="$GRUMPY_CONFIG_DIR/grumpyscreen.cfg"
-GRUMPY_THUMBS="/usr/data/grumpyscreen/thumbnails"
-
-HELIX_DIR="/usr/data/helixscreen"
-HELIX_LAUNCHER="$HELIX_DIR/bin/helix-launcher.sh"
-HELIX_WATCHDOG="$HELIX_DIR/bin/helix-watchdog"
+SCREENS="happy grumpy helix"
 
 LOG="/tmp/oc-display-manager.log"
 
-DISPLAY_PID=""
-CURRENT=""
-DISPLAY_TYPE=""
-STOPPING=0
+CURRENT=""       # the screen that is on
+LAST_RECORDED="" # install.json's screen, as last seen
+LOOP_PID=""      # the startup script that keeps CURRENT running
 
 log() {
     echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> "$LOG"
 }
 
-# Archive new legacy startup scripts without deleting old backups unnecessarily.
-migrate_startup_scripts() {
-    [ -d "$PLUGIN_DIR" ] || {
-        log "ERROR: Display Manager plugin directory not found: $PLUGIN_DIR"
-        return 1
-    }
-
-    for NAME in 40-grumpyscreen.sh 41-helixscreen.sh; do
-        SOURCE="$STARTUP_SCRIPTS/$NAME"
-        DESTINATION="$PLUGIN_DIR/$NAME.bak"
-
-        # Preserve the existing backup if there is no new source script.
-        [ -f "$SOURCE" ] || continue
-
-        # Replace the previous backup only when a new source exists.
-        rm -f "$DESTINATION"
-
-        if mv "$SOURCE" "$DESTINATION"; then
-            log "Legacy startup script archived: $SOURCE -> $DESTINATION"
-        else
-            log "ERROR: Failed to archive startup script: $SOURCE"
-            return 1
-        fi
-    done
-
-    return 0
-}
-
-detect_touch() {
-    awk '
-        /^N: Name=/ { name = tolower($0) }
-        /^H: Handlers=/ && name ~ /goodix|touch/ {
-            for (i = 2; i <= NF; i++)
-                if ($i ~ /^event[0-9]+$/) {
-                    print "/dev/input/" $i
-                    exit
-                }
-        }
-    ' /proc/bus/input/devices 2>/dev/null
-}
-
-# Archive legacy scripts before starting the display manager.
-migrate_startup_scripts || exit 1
+sh "$PLUGIN_DIR/scripts/restore-startup.sh" >> "$LOG" 2>&1
 
 # Avoid multiple instances.
 if [ -f "$PID_FILE" ]; then
@@ -84,7 +44,7 @@ if [ -f "$PID_FILE" ]; then
         *)
             if kill -0 "$OLD_PID" 2>/dev/null &&
                tr '\000' '\n' < "/proc/$OLD_PID/cmdline" 2>/dev/null |
-                   grep -q 'display-manager.sh'; then
+                   grep -q 'display-manager.run'; then
                 exit 0
             fi
             ;;
@@ -108,22 +68,19 @@ else
     MODE="soc"
 fi
 
-# Resolve the External Host IP dynamically from api-server.json.
-get_remote_host() {
-    PYTHON="$OPENCREATOR/klipper/klippy-env/bin/python"
+# Sets PYTHON (used for the few JSON files, never resident).
+find_python() {
+    for PYTHON in "$OPENCREATOR/klipper/klippy-env/bin/python" /usr/data/python-hf/bin/python3 \
+        "$(command -v python3 2>/dev/null)" "$(command -v python 2>/dev/null)"; do
+        [ -n "$PYTHON" ] && [ -x "$PYTHON" ] && return 0
+    done
+    log "ERROR: Python interpreter not found"
+    return 1
+}
 
-    if [ ! -x "$PYTHON" ]; then
-        PYTHON="$(command -v python3 2>/dev/null)"
-    fi
-
-    if [ -z "$PYTHON" ] || [ ! -x "$PYTHON" ]; then
-        PYTHON="$(command -v python 2>/dev/null)"
-    fi
-
-    if [ -z "$PYTHON" ] || [ ! -x "$PYTHON" ]; then
-        log "ERROR: Python interpreter not found"
-        return 1
-    fi
+# The External Host's name or address, from api-server.json.
+get_remote_name() {
+    find_python || return 1
 
     if [ ! -r "$API_CONFIG" ]; then
         log "ERROR: API configuration not found: $API_CONFIG"
@@ -154,28 +111,31 @@ except Exception:
             ;;
     esac
 
-    # Screen programs on the Creator cannot resolve .local names:
-    # hand them the current IPv4 (retry while mDNS starts at boot).
-    case "$REMOTE_HOST" in
-        *[!0-9.]*)
-            TRIES=0
-            while :; do
-                ADDRESS="$(/opt/bin/avahi-resolve-host-name -4 "$REMOTE_HOST" 2>/dev/null |
-                    awk 'NR==1 {print $2}')"
-                [ -n "$ADDRESS" ] && break
-                TRIES=$((TRIES + 1))
-                [ "$TRIES" -lt "${1:-12}" ] || return 1
-                sleep 5
-            done
-            REMOTE_HOST="$ADDRESS"
-            ;;
-    esac
-
     printf '%s' "$REMOTE_HOST"
 }
 
+# Screen programs on the Creator cannot resolve .local names: hand them the
+# current IPv4. $1: how many tries, 5 s apart (mDNS may still be starting).
+resolve_remote() {
+    case "$REMOTE_NAME" in
+        *[!0-9.]*) ;;
+        *) printf '%s' "$REMOTE_NAME"; return 0 ;;
+    esac
+
+    TRIES=0
+    while :; do
+        ADDRESS="$(/opt/bin/avahi-resolve-host-name -4 "$REMOTE_NAME" 2>/dev/null |
+            awk 'NR==1 {print $2}')"
+        [ -n "$ADDRESS" ] && break
+        TRIES=$((TRIES + 1))
+        [ "$TRIES" -lt "$1" ] || return 1
+        sleep 5
+    done
+    printf '%s' "$ADDRESS"
+}
+
 if [ "$MODE" = "tunneled" ]; then
-    MOONRAKER_HOST="$(get_remote_host)" || {
+    REMOTE_NAME="$(get_remote_name)" && MOONRAKER_HOST="$(resolve_remote 12)" || {
         log "ERROR: Cannot resolve External Host Moonraker address"
         rm -f "$PID_FILE"
         exit 1
@@ -184,66 +144,161 @@ else
     MOONRAKER_HOST="127.0.0.1"
 fi
 
-# In tunneled mode follow the SBC if its address changes: one lookup, and the
-# screen is restarted only for a new address. A silent SBC changes nothing.
-IP_CHECK_SECONDS=60
-IP_CHECK_COUNT=0
-
-check_remote_address() {
-    [ "$MODE" = "tunneled" ] || return 0
-
-    IP_CHECK_COUNT=$((IP_CHECK_COUNT + 1))
-    [ "$IP_CHECK_COUNT" -ge "$IP_CHECK_SECONDS" ] || return 0
-    IP_CHECK_COUNT=0
-
-    NEW_HOST="$(get_remote_host 1)" || return 0
-    [ -n "$NEW_HOST" ] && [ "$NEW_HOST" != "$MOONRAKER_HOST" ] || return 0
-
-    log "External Host address changed: $MOONRAKER_HOST -> $NEW_HOST"
-    MOONRAKER_HOST="$NEW_HOST"
-    CURRENT=""  # the main loop restarts the screen
-}
-
 log "Display Manager started: mode=$MODE Moonraker=$MOONRAKER_HOST:7125"
 
-[ -f "$SCREEN_FILE" ] || printf 'grumpy\n' > "$SCREEN_FILE"
+# ---- the screens -----------------------------------------------------------
 
-read_screen() {
-    VALUE="$(cat "$SCREEN_FILE" 2>/dev/null)"
-
-    case "$VALUE" in
-        grumpy|helix) printf '%s' "$VALUE" ;;
-        *) printf 'grumpy' ;;
+# Sets BIN, SCRIPT and UI (its processes) for a screen.
+screen_info() {
+    case "$1" in
+        happy)
+            BIN=/usr/data/happyscreen/happyscreen
+            SCRIPT=42-happyscreen.sh
+            UI=/usr/data/happyscreen/happyscreen ;;
+        grumpy)
+            BIN=/usr/data/grumpyscreen/grumpyscreen
+            SCRIPT=40-grumpyscreen.sh
+            UI=/usr/data/grumpyscreen/grumpyscreen ;;
+        helix)
+            BIN=/usr/data/helixscreen/bin/helix-screen
+            SCRIPT=41-helixscreen.sh
+            UI=/usr/data/helixscreen/bin/helix- ;;
+        *) return 1 ;;
     esac
 }
 
-# Update only the host in the [moonraker] section of Grumpy.
-prepare_grumpy() {
-    if [ -d "$GRUMPY_CONFIG_DIR" ]; then
-        if [ ! -f "$GRUMPY_CFG" ]; then
-            cp "$GRUMPY_DEFAULT" "$GRUMPY_CFG" || return 1
-        fi
-        CFG="$GRUMPY_CFG"
-    else
-        CFG="$GRUMPY_DEFAULT"
+# Sets SCREEN from the file; empty when it is missing or holds something else.
+read_screen() {
+    SCREEN=""
+    { read -r SCREEN < "$SCREEN_FILE"; } 2>/dev/null
+    case "$SCREEN" in
+        happy|grumpy|helix) ;;
+        *) SCREEN="" ;;
+    esac
+}
+
+write_screen() {
+    read_screen
+    [ "$SCREEN" = "$1" ] && return 0
+    printf '%s\n' "$1" > "$SCREEN_FILE.dm" && mv "$SCREEN_FILE.dm" "$SCREEN_FILE" ||
+        log "ERROR: Cannot write $SCREEN_FILE"
+}
+
+# Sets RECORDED: the screen oc-switchscreen or the installer noted in
+# install.json, empty when there is none.
+read_recorded() {
+    RECORDED=""
+    [ -r "$INSTALL_STATE" ] || return 0
+    while read -r LINE || [ -n "$LINE" ]; do
+        case "$LINE" in
+            *'"touchscreen"'*:*)
+                LINE="${LINE#*\"touchscreen\"}"
+                LINE="${LINE#*:}"
+                LINE="${LINE#*\"}"
+                case "${LINE%%\"*}" in
+                    yes) RECORDED=grumpy ;;
+                    helix) RECORDED=helix ;;
+                    happy) RECORDED=happy ;;
+                esac
+                return 0 ;;
+        esac
+    done < "$INSTALL_STATE"
+}
+
+# Sets LOOP_PID to the startup script that runs screen $1. read drops the NULs
+# of cmdline, so the words are joined; no process is started for the search.
+find_loop() {
+    LOOP_PID=""
+    screen_info "$1" || return 1
+    for PROC in /proc/[0-9]*; do
+        LINE=""
+        { read -r LINE < "$PROC/cmdline"; } 2>/dev/null
+        case "$LINE" in
+            sh/*/startup/scripts*/"$SCRIPT" | */sh/*/startup/scripts*/"$SCRIPT")
+                LOOP_PID="${PROC#/proc/}"
+                return 0 ;;
+        esac
+    done
+    return 1
+}
+
+# Sets PIDS: the startup script and the programs of screen $1.
+find_processes() {
+    PIDS=""
+    screen_info "$1" || return 1
+    for PROC in /proc/[0-9]*; do
+        LINE=""
+        { read -r LINE < "$PROC/cmdline"; } 2>/dev/null
+        case "$LINE" in
+            sh/*/startup/scripts*/"$SCRIPT" | */sh/*/startup/scripts*/"$SCRIPT" | \
+            "$UI"* | sh"$UI"* | */sh"$UI"*)
+                PIDS="$PIDS ${PROC#/proc/}" ;;
+        esac
+    done
+    [ -n "$PIDS" ]
+}
+
+stop_screen() {
+    find_processes "$1" || return 0
+    kill $PIDS 2>/dev/null
+    sleep 2
+    find_processes "$1" && kill -9 $PIDS 2>/dev/null
+    return 0
+}
+
+# ---- Moonraker's address ---------------------------------------------------
+
+# Sets CFG: the file HappyScreen or GrumpyScreen reads (as 40/42 choose it).
+screen_cfg() {
+    screen_info "$1"
+    CFG="$BIN.cfg"
+    [ -d "$CONFIG_DIR" ] && CFG="$CONFIG_DIR/${BIN##*/}.cfg"
+}
+
+# Does screen $1 already point at MOONRAKER_HOST? 127.0.0.1 and localhost are
+# the same; a remote Moonraker also needs a thumbnail folder.
+cfg_ok() {
+    screen_cfg "$1"
+    if [ ! -f "$CFG" ]; then
+        # nothing to correct: not installed, or its default already fits
+        [ ! -f "$BIN.cfg" ] || [ "$MOONRAKER_HOST" = "127.0.0.1" ]
+        return
+    fi
+    awk -v host="$MOONRAKER_HOST" '
+        /^\[moonraker\][[:space:]]*$/ { s=1; next }
+        /^\[/ { s=0 }
+        s && /^[[:space:]]*host[[:space:]]*:/ {
+            v=$0; sub(/^[^:]*:[[:space:]]*/, "", v); sub(/[[:space:]#].*$/, "", v)
+            if (v == "localhost") v="127.0.0.1"
+            h=(v == host)
+        }
+        s && /^[[:space:]]*thumbnail_path[[:space:]]*:[[:space:]]*[^[:space:]#]/ { t=1 }
+        END { exit (h && (t || host == "127.0.0.1")) ? 0 : 1 }
+    ' "$CFG"
+}
+
+# Update only the host (and a missing thumbnail_path) in [moonraker].
+write_cfg() {
+    screen_cfg "$1"
+    if [ ! -f "$CFG" ]; then
+        [ -f "$BIN.cfg" ] && cp "$BIN.cfg" "$CFG" || {
+            log "ERROR: $1 configuration not found"
+            return 1
+        }
     fi
 
-    [ -f "$CFG" ] || {
-        log "ERROR: Grumpy configuration not found"
-        return 1
-    }
+    CFG_TMP="${CFG}.tmp"
+    THUMBS="${BIN%/*}/thumbnails"
 
-    TMP="${CFG}.tmp"
-
-    # Grumpy needs thumbnail_path (and an existing folder) to show previews
+    # thumbnail_path (and an existing folder) is needed to show previews
     # when Moonraker is remote (Tunneled mode).
-    mkdir -p "$GRUMPY_THUMBS" || log "WARNING: Cannot create $GRUMPY_THUMBS"
+    mkdir -p "$THUMBS" || log "WARNING: Cannot create $THUMBS"
     ADD_THUMB=1
     if awk '/^\[moonraker\][[:space:]]*$/ {s=1; next} /^\[/ {s=0} s && /^[[:space:]]*thumbnail_path[[:space:]]*:[[:space:]]*[^[:space:]#]/ {f=1} END {exit f ? 0 : 1}' "$CFG"; then
         ADD_THUMB=0
     fi
 
-    awk -v host="$MOONRAKER_HOST" -v thumbs="$GRUMPY_THUMBS" -v addthumb="$ADD_THUMB" '
+    awk -v host="$MOONRAKER_HOST" -v thumbs="$THUMBS" -v addthumb="$ADD_THUMB" '
         /^\[moonraker\][[:space:]]*$/ {
             section=1
             print
@@ -253,7 +308,7 @@ prepare_grumpy() {
         /^\[/ { section=0 }
 
         section && /^[[:space:]]*host[[:space:]]*:/ {
-            sub(/host:[[:space:]]*[^[:space:]#]+/, "host: " host)
+            sub(/host[[:space:]]*:[[:space:]]*[^[:space:]#]*/, "host: " host)
             found=1
             print
             if (addthumb == 1)
@@ -270,237 +325,186 @@ prepare_grumpy() {
             if (!found)
                 exit 2
         }
-    ' "$CFG" > "$TMP"
-
-    RESULT=$?
-
-    if [ "$RESULT" -ne 0 ]; then
-        rm -f "$TMP"
-        log "ERROR: Host not found in Grumpy configuration"
-        return 1
-    fi
-
-    mv "$TMP" "$CFG" || return 1
-
-    log "Grumpy configuration updated: $CFG ($MOONRAKER_HOST)"
-}
-
-ensure_executable() {
-    FILE="$1"
-
-    if [ ! -f "$FILE" ]; then
-        log "ERROR: Executable not found: $FILE"
-        return 1
-    fi
-
-    MODE="$(ls -ld "$FILE" 2>/dev/null | awk 'NR == 1 {print $1}')" || MODE=""
-    if [ "$MODE" != "-rwxr-xr-x" ]; then
-        log "Permissions on $FILE are ${MODE:-unknown}; setting 755"
-        chmod 755 "$FILE" || {
-            log "ERROR: Cannot set permissions 755 on $FILE"
-            return 1
-        }
-    fi
-
-    MODE="$(ls -ld "$FILE" 2>/dev/null | awk 'NR == 1 {print $1}')" || MODE=""
-    if [ "$MODE" != "-rwxr-xr-x" ] || [ ! -x "$FILE" ]; then
-        log "ERROR: Permission verification failed for $FILE (permissions=${MODE:-unknown})"
-        return 1
-    fi
-
-    log "Executable permissions verified: $FILE (755)"
-    return 0
-}
-
-start_grumpy() {
-    ensure_executable "$GRUMPY" || return 1
-
-    [ -x "$GRUMPY" ] || {
-        log "ERROR: Grumpy executable not found"
+    ' "$CFG" > "$CFG_TMP" || {
+        rm -f "$CFG_TMP"
+        log "ERROR: Host not found in $CFG"
         return 1
     }
 
-    prepare_grumpy || return 1
-
-    TOUCH="$(detect_touch)"
-
-    (
-        export LVGL_EVDEV_DEV="${TOUCH:-/dev/input/event2}"
-        export CONFIG_FILE="$GRUMPY_CFG"
-        exec "$GRUMPY"
-    ) >> /tmp/grumpyscreen.log 2>&1 &
-
-    DISPLAY_PID=$!
-    DISPLAY_TYPE="grumpy"
-
-    log "Grumpy started PID=$DISPLAY_PID"
+    mv "$CFG_TMP" "$CFG" || return 1
+    log "Configuration updated: $CFG ($MOONRAKER_HOST)"
 }
 
-is_descendant() {
-    CHILD="$1"
-    ROOT="$2"
-    COUNT=0
+# HelixScreen keeps the address in settings.json, under its active printer.
+# helix_host check: 0 it fits, 1 it does not. helix_host write: change it.
+helix_host() {
+    [ -f "$HELIX_SETTINGS" ] || return 0  # HelixScreen writes it at its first start
+    find_python || return 0
+    "$PYTHON" - "$1" "$HELIX_SETTINGS" "$MOONRAKER_HOST" <<'PY'
+import json
+import os
+import shutil
+import sys
 
-    while [ "$CHILD" -gt 1 ] 2>/dev/null && [ "$COUNT" -lt 20 ]; do
-        [ "$CHILD" = "$ROOT" ] && return 0
+action, path, host = sys.argv[1:]
+path = os.path.realpath(path)
+printer = None
+try:
+    with open(path, encoding="utf-8") as f:
+        config = json.load(f)
+    printers = config.get("printers")
+    if isinstance(printers, dict):
+        printer = printers.get(config.get("active_printer_id") or "default")
+    if not isinstance(printer, dict):
+        printer = config.get("printer")
+except (OSError, ValueError, AttributeError):
+    pass
+if not isinstance(printer, dict):
+    sys.exit(0)  # not a layout we know: leave it alone
 
-        STATUS="/proc/$CHILD/status"
-        [ -r "$STATUS" ] || return 1
-
-        PARENT=$(sed -n 's/^PPid:[[:space:]]*//p' "$STATUS")
-        [ -n "$PARENT" ] || return 1
-
-        CHILD="$PARENT"
-        COUNT=$((COUNT + 1))
-    done
-
-    [ "$CHILD" = "$ROOT" ]
+now = printer.get("moonraker_host")
+if now == "localhost":
+    now = "127.0.0.1"
+if now == host:
+    sys.exit(0)
+if action == "check":
+    sys.exit(1)
+printer["moonraker_host"] = host
+tmp = path + ".dm"
+with open(tmp, "w", encoding="utf-8") as f:
+    json.dump(config, f, indent=2, ensure_ascii=False)
+    f.write("\n")
+    f.flush()
+    os.fsync(f.fileno())
+shutil.copymode(path, tmp)
+os.replace(tmp, path)
+PY
 }
 
-stop_stock_helix() {
-    log "Searching for original Helix..."
-
-    ROOTS=""
-
-    for PROC in /proc/[0-9]*; do
-        [ -d "$PROC" ] || continue
-        PID=${PROC##*/}
-        CMDLINE=$(tr '\000' ' ' < "$PROC/cmdline" 2>/dev/null)
-
-        case "$CMDLINE" in
-            *41-helixscreen.sh*)
-                ROOTS="$ROOTS $PID"
-                ;;
-        esac
-    done
-
-    for ROOT_PID in $ROOTS; do
-        PIDS="$ROOT_PID"
-
-        for PROC in /proc/[0-9]*; do
-            [ -d "$PROC" ] || continue
-            PID=${PROC##*/}
-            [ "$PID" = "$ROOT_PID" ] && continue
-
-            CMDLINE=$(tr '\000' ' ' < "$PROC/cmdline" 2>/dev/null)
-
-            case "$CMDLINE" in
-                *helix-launcher*|*helix-watchdog*|*helix-screen*)
-                    if is_descendant "$PID" "$ROOT_PID"; then
-                        PIDS="$PIDS $PID"
-                    fi
-                    ;;
-            esac
-        done
-
-        log "Stopping original Helix supervisor PID=$ROOT_PID"
-
-        kill -TERM $PIDS 2>/dev/null
-        sleep 2
-
-        for PID in $PIDS; do
-            if kill -0 "$PID" 2>/dev/null; then
-                kill -KILL "$PID" 2>/dev/null
-            fi
-        done
-    done
-}
-
-find_helix_watchdog() {
-    TARGET_LAUNCHER="$1"
-
-    for PROC in /proc/[0-9]*; do
-        [ -d "$PROC" ] || continue
-        PID=${PROC##*/}
-
-        CMDLINE=$(tr '\000' ' ' < "$PROC/cmdline" 2>/dev/null)
-        case "$CMDLINE" in
-            *helix-watchdog*) ;;
-            *) continue ;;
-        esac
-
-        PPID_VALUE=$(sed -n 's/^PPid:[[:space:]]*//p' "$PROC/status" 2>/dev/null)
-
-        if [ "$PPID_VALUE" = "$TARGET_LAUNCHER" ]; then
-            echo "$PID"
-            return 0
-        fi
-    done
-
-    return 1
-}
-
-start_helix() {
-    ensure_executable "$HELIX_DIR/bin/helix-screen" || return 1
-    stop_stock_helix
-
-    log "Starting Helix with Moonraker $MOONRAKER_HOST:7125"
-
-    "$HELIX_LAUNCHER" --moonraker "ws://$MOONRAKER_HOST:7125" &
-    LAUNCHER_PID=$!
-
-    WATCHDOG_PID=""
-
-    COUNT=0
-    while [ "$COUNT" -lt 10 ]; do
-        WATCHDOG_PID=$(find_helix_watchdog "$LAUNCHER_PID")
-        [ -n "$WATCHDOG_PID" ] && break
-        sleep 1
-        COUNT=$((COUNT + 1))
-    done
-
-    if [ -z "$WATCHDOG_PID" ]; then
-        log "ERROR: Helix watchdog not found"
-        kill -TERM "$LAUNCHER_PID" 2>/dev/null
-        return 1
-    fi
-
-    DISPLAY_PID="$WATCHDOG_PID"
-    DISPLAY_TYPE="helix"
-
-    log "Helix started: watchdog PID=$DISPLAY_PID Moonraker=$MOONRAKER_HOST:7125"
-    return 0
-}
-
-stop_display() {
-    [ -n "$DISPLAY_PID" ] || return 0
-
-    log "Stopping display $DISPLAY_TYPE PID=$DISPLAY_PID"
-
-    if [ "$DISPLAY_TYPE" = "helix" ]; then
-        kill -TERM "$DISPLAY_PID" 2>/dev/null
-
-        COUNT=0
-        while kill -0 "$DISPLAY_PID" 2>/dev/null && [ "$COUNT" -lt 5 ]; do
-            sleep 1
-            COUNT=$((COUNT + 1))
-        done
-
-        if kill -0 "$DISPLAY_PID" 2>/dev/null; then
-            kill -KILL "$DISPLAY_PID" 2>/dev/null
-        fi
-    else
-        kill -TERM "$DISPLAY_PID" 2>/dev/null
-        sleep 2
-        kill -KILL "$DISPLAY_PID" 2>/dev/null
-    fi
-
-    DISPLAY_PID=""
-    DISPLAY_TYPE=""
-}
-
-start_display() {
+host_ok() {
     case "$1" in
-        grumpy) start_grumpy ;;
-        helix)  start_helix ;;
-        *) return 1 ;;
+        helix) helix_host check ;;
+        *) cfg_ok "$1" ;;
     esac
 }
 
-cleanup() {
-    STOPPING=1
-    stop_display
+write_host() {
+    case "$1" in
+        helix) helix_host write && log "HelixScreen settings: Moonraker $MOONRAKER_HOST" ;;
+        *) write_cfg "$1" ;;
+    esac
+}
 
+# ---- switching -------------------------------------------------------------
+
+# The only way a screen is switched. Its messages go to the log.
+switchscreen() {
+    if ! grep -q 'happyscreen' "$SWITCHSCREEN" 2>/dev/null; then
+        log "ERROR: $SWITCHSCREEN is missing or too old: update OpenCreator"
+        return 1
+    fi
+    OUTPUT="$(sh "$SWITCHSCREEN" "$1" 2>&1)"
+    RESULT=$?
+    log "oc-switchscreen $1 (exit $RESULT): $OUTPUT"
+    return "$RESULT"
+}
+
+# Only when no screen is left running and oc-switchscreen refuses (it does
+# during a print): OpenCreator's own startup script for $1, as at boot.
+start_stock() {
+    screen_info "$1" || return 1
+    [ -f "$BIN" ] && [ -f "$STARTUP_SCRIPTS/$SCRIPT" ] || {
+        log "ERROR: Cannot start $1: $BIN or $SCRIPT is missing"
+        return 1
+    }
+    chmod 755 "$BIN"
+    log "Starting $SCRIPT directly"
+    if command -v setsid > /dev/null; then
+        (setsid sh "$STARTUP_SCRIPTS/$SCRIPT" > /dev/null 2>&1 < /dev/null &)
+    else
+        (nohup sh "$STARTUP_SCRIPTS/$SCRIPT" > /dev/null 2>&1 < /dev/null &)
+    fi
+}
+
+# An update can leave a turned-off screen executable: only one may start at boot.
+turn_off_others() {
+    for NAME in $SCREENS; do
+        [ "$NAME" = "$1" ] && continue
+        screen_info "$NAME"
+        [ -f "$BIN" ] && [ -x "$BIN" ] && chmod 644 "$BIN"
+    done
+}
+
+# Note $1 as the screen that is on, in the file too.
+set_current() {
+    CURRENT="$1"
+    write_screen "$1"
+    read_recorded
+    LAST_RECORDED="$RECORDED"
+    ABSENT=0
+    HOST_FIXES=0
+    find_loop "$1"
+}
+
+# The screen that is on points at the wrong address: stop it (HelixScreen
+# would write its settings back over ours), correct it, start it again.
+fix_host() {
+    host_ok "$CURRENT" && return 0
+    [ "$HOST_FIXES" -lt 3 ] || return 0  # something keeps changing it back
+    HOST_FIXES=$((HOST_FIXES + 1))
+    log "$CURRENT: setting Moonraker to $MOONRAKER_HOST"
+    stop_screen "$CURRENT"
+    write_host "$CURRENT"
+    switchscreen "$CURRENT" || start_stock "$CURRENT"
+    sleep 1
+    find_loop "$CURRENT"
+}
+
+change_screen() {
+    log "Display change: ${CURRENT:-none} -> $1"
+    host_ok "$1" || write_host "$1"
+
+    if switchscreen "$1"; then
+        turn_off_others "$1"
+        sleep 2
+        set_current "$1"
+        fix_host  # a screen downloaded just now has its default address
+        return 0
+    fi
+
+    # Refused (print running, no network...): keep the screen that is on, and
+    # say so in the file.
+    for NAME in $SCREENS; do
+        if find_loop "$NAME"; then
+            log "Keeping $NAME"
+            set_current "$NAME"
+            return 1
+        fi
+    done
+    read_recorded
+    NAME="${RECORDED:-${CURRENT:-$1}}"
+    start_stock "$NAME"
+    sleep 1
+    set_current "$NAME"
+    return 1
+}
+
+# In tunneled mode follow the SBC if its address changes: one lookup a minute.
+# A silent SBC changes nothing.
+check_remote_address() {
+    [ "$MODE" = "tunneled" ] || return 0
+
+    NEW_HOST="$(resolve_remote 1)"
+    if [ -n "$NEW_HOST" ] && [ "$NEW_HOST" != "$MOONRAKER_HOST" ]; then
+        log "External Host address changed: $MOONRAKER_HOST -> $NEW_HOST"
+        MOONRAKER_HOST="$NEW_HOST"
+        HOST_FIXES=0
+    fi
+    fix_host
+}
+
+cleanup() {
+    # The screen belongs to OpenCreator's startup script: it stays on.
     if [ "$(cat "$PID_FILE" 2>/dev/null)" = "$$" ]; then
         rm -f "$PID_FILE"
     fi
@@ -511,50 +515,78 @@ cleanup() {
 
 trap cleanup INT TERM
 
+# ---- start -----------------------------------------------------------------
+
+ABSENT=0
+HOST_FIXES=0
+
+# The file decides; without one, the screen OpenCreator has on.
+read_screen
+read_recorded
+WANTED="${SCREEN:-${RECORDED:-grumpy}}"
+
+# At boot the startup scripts were launched just before the plugins.
+if [ "${RECORDED:-$WANTED}" = "$WANTED" ]; then
+    COUNT=0
+    while ! find_loop "$WANTED" && [ "$COUNT" -lt 5 ]; do
+        sleep 1
+        COUNT=$((COUNT + 1))
+    done
+fi
+
+if [ -n "$LOOP_PID" ]; then
+    log "$WANTED is already on"
+    turn_off_others "$WANTED"
+    set_current "$WANTED"
+    fix_host
+else
+    change_screen "$WANTED"
+fi
+
+TICKS=0
 while :; do
+    sleep 1
+    TICKS=$((TICKS + 1))
 
-    check_remote_address
+    read_screen
+    if [ -n "$SCREEN" ] && [ "$SCREEN" != "$CURRENT" ]; then
+        change_screen "$SCREEN"
+        continue
+    fi
 
-    DESIRED="$(read_screen)"
-
-    if [ "$DESIRED" != "$CURRENT" ]; then
-
-        stop_display
-
-        CURRENT="$DESIRED"
-
-        log "Display change: $CURRENT"
-
-        if ! start_display "$CURRENT"; then
-            log "Failed to start $CURRENT"
-            sleep 3
-        fi
-
-    elif [ -z "$DISPLAY_PID" ] ||
-         ! kill -0 "$DISPLAY_PID" 2>/dev/null; then
-
-        if [ -n "$DISPLAY_PID" ]; then
-            wait "$DISPLAY_PID" 2>/dev/null
-            log "$CURRENT terminated"
-            DISPLAY_PID=""
-            DISPLAY_TYPE=""
-        fi
-
-        log "Restarting $CURRENT in 3 seconds"
-        sleep 3
-
-        [ "$STOPPING" = "1" ] && break
-
-        DESIRED="$(read_screen)"
-
-        [ "$DESIRED" = "$CURRENT" ] || continue
-
-        if ! start_display "$CURRENT"; then
-            log "Failed to restart $CURRENT"
+    # oc-switchscreen used by hand, or the installer: the file follows.
+    if [ $((TICKS % 5)) -eq 0 ]; then
+        read_recorded
+        if [ -n "$RECORDED" ] && [ "$RECORDED" != "$LAST_RECORDED" ]; then
+            LAST_RECORDED="$RECORDED"
+            if [ "$RECORDED" != "$CURRENT" ]; then
+                log "Screen switched outside the Display Manager: $CURRENT -> $RECORDED"
+                sleep 3  # let it finish
+                set_current "$RECORDED"
+                fix_host
+                continue
+            fi
         fi
     fi
 
-    sleep 1
-done
+    # The startup script restarts a screen that crashes; here only when the
+    # script itself is gone, checked again so a switch under way is left alone.
+    if [ -n "$LOOP_PID" ] && kill -0 "$LOOP_PID" 2>/dev/null; then
+        ABSENT=0
+    elif find_loop "$CURRENT"; then
+        ABSENT=0
+    else
+        ABSENT=$((ABSENT + 1))
+        if [ "$ABSENT" -eq 8 ]; then
+            log "$CURRENT is not running"
+            switchscreen "$CURRENT" || start_stock "$CURRENT"
+        elif [ "$ABSENT" -ge 38 ]; then
+            ABSENT=0  # try again
+        fi
+    fi
 
-cleanup
+    if [ "$TICKS" -ge 60 ]; then
+        TICKS=0
+        check_remote_address
+    fi
+done

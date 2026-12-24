@@ -2,11 +2,11 @@
 
 # 
 
-# OpenCreator Display Manager manages GrumpyScreen and HelixScreen on the FlashForge Creator 5.
+# OpenCreator Display Manager manages HappyScreen, GrumpyScreen and HelixScreen on the FlashForge Creator 5.
 
 # 
 
-# It allows switching between the two interfaces using Klipper G-code macros.
+# It allows switching between the three interfaces using Klipper G-code macros.
 
 # 
 
@@ -34,11 +34,23 @@
 
 # 
 
+# happy
+
+# 
+
+# Every switch is made by OpenCreator's own command, `oc-switchscreen happy|grumpy|helix` (HappyScreen is downloaded at its first use). The screens run under OpenCreator's startup scripts (40-grumpyscreen.sh, 41-helixscreen.sh, 42-happyscreen.sh), which this plugin no longer moves away: they stay on if the plugin is stopped or removed.
+
+# 
+
+# The file always names the screen that is on: it follows `oc-switchscreen` used by hand, and it goes back to the current screen when a switch is refused (a print is running, no network for the download, HelixScreen on a 256 MB printer in SoC mode).
+
+# 
+
 # The Display Manager monitors this file every second and switches the active interface whenever its contents change.
 
 # 
 
-# The installer creates this file with grumpy as the default value if it does not already exist. An existing valid selection is preserved.
+# The installer creates this file with the screen that is on if it does not already exist. An existing valid selection is preserved.
 
 # 
 
@@ -102,6 +114,14 @@
 
 # 
 
+# HappyScreen
+
+# 
+
+# /usr/data/opencreator/klipper/config/happyscreen.cfg
+
+# 
+
 # Only the Moonraker address is modified. Other configuration settings are preserved.
 
 # 
@@ -130,7 +150,7 @@
 
 # 
 
-# The block in my-printer.cfg contains two shell command definitions and two user-facing G-code macros.
+# The block in my-printer.cfg contains three shell command definitions and three user-facing G-code macros.
 
 # 
 
@@ -198,6 +218,10 @@
 
 # 
 
+# SCREEN\_HAPPY – switches to HappyScreen.
+
+# 
+
 # You can also assign these macros to buttons in your preferred interface.
 
 # 
@@ -242,7 +266,7 @@
 
 # 
 
-# /tmp/HelixScreen.log
+# /tmp/helixscreen.log
 
 # 
 
@@ -254,6 +278,14 @@
 
 # 
 
+# HappyScreen
+
+# 
+
+# /tmp/happyscreen.log
+
+# 
+
 # Requirements
 
 # 
@@ -262,7 +294,7 @@
 
 # 
 
-# Both GrumpyScreen and HelixScreen must be available.
+# An OpenCreator version whose oc-switchscreen supports HappyScreen.
 
 # 
 
