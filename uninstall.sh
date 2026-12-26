@@ -16,11 +16,29 @@ from pathlib import Path
 config = Path(sys.argv[1])
 
 
+BEGIN, END = "# BEGIN display-manager", "# END display-manager"
+OURS = r"(gcode_shell_command[ \t]+switch_(grumpy|helix|happy)|gcode_macro[ \t]+SCREEN_(GRUMPY|HELIX|HAPPY))"
+
+def repair(content):
+    """Put back a "# BEGIN" line that something else deleted, before our sections that end at "# END"."""
+    last = re.search(r"(?m)^%s[ \t]*$" % re.escape(END), content)
+    if not last or re.search(r"(?m)^%s[ \t]*$" % re.escape(BEGIN), content):
+        return content
+    start = last.start()
+    for header in reversed(list(re.finditer(r"(?m)^\[([^\]\n]+)\]", content[:start]))):
+        if not re.fullmatch(OURS, header.group(1).strip()):
+            break
+        start = header.start()
+    return content[:start] + BEGIN + "\n" + content[start:]
+
+
 def remove_managed_block(path, begin, end):
     """Remove one marker-delimited block (marker lines matched exactly)."""
     if not path.is_file():
         return
     text = path.read_text()
+    if begin == BEGIN:
+        text = repair(text)
     starts = list(re.finditer(r"(?m)^%s[ \t]*\n?" % re.escape(begin), text))
     ends = list(re.finditer(r"(?m)^%s[ \t]*\n?" % re.escape(end), text))
     if len(starts) != len(ends) or len(starts) > 1:

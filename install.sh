@@ -293,6 +293,20 @@ gcode:
 def read(path):
     return path.read_text() if path.is_file() else ""
 
+OURS = r"(gcode_shell_command[ \t]+switch_(grumpy|helix|happy)|gcode_macro[ \t]+SCREEN_(GRUMPY|HELIX|HAPPY))"
+
+def repair(content):
+    """Put back a "# BEGIN" line that something else deleted, before our sections that end at "# END"."""
+    last = re.search(r"(?m)^%s[ \t]*$" % re.escape(end), content)
+    if not last or re.search(r"(?m)^%s[ \t]*$" % re.escape(begin), content):
+        return content
+    start = last.start()
+    for header in reversed(list(re.finditer(r"(?m)^\[([^\]\n]+)\]", content[:start]))):
+        if not re.fullmatch(OURS, header.group(1).strip()):
+            break
+        start = header.start()
+    return content[:start] + begin + "\n" + content[start:]
+
 def find_block(content, path):
     starts = list(re.finditer(r"(?m)^%s[ \t]*$" % re.escape(begin), content))
     ends = list(re.finditer(r"(?m)^%s[ \t]*$" % re.escape(end), content))
@@ -317,7 +331,7 @@ config.mkdir(parents=True, exist_ok=True)
 
 # Create my-printer.cfg when it does not exist.
 my_printer.touch(exist_ok=True)
-mine = read(my_printer)
+mine = repair(read(my_printer))
 
 # Refuse to overwrite similarly named macros outside our managed block.
 span = find_block(mine, my_printer)
