@@ -1,5 +1,8 @@
 # \## OpenCreator Display Manager
 
+> **Disclaimer:** use this plugin at your own risk. The author takes no responsibility for any damage to the printer,
+> to prints, to property or to people caused by using it.
+
 # 
 
 # OpenCreator Display Manager manages HappyScreen, GrumpyScreen and HelixScreen on the FlashForge Creator 5.
