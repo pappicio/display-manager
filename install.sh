@@ -53,7 +53,7 @@ for FILE in "$SOURCE" "$SUPERVISOR_SOURCE" "$PLUGIN_DIR/scripts/display-manager-
         exit 1
     fi
 done
-chmod 755 "$SUPERVISOR_SOURCE" "$PLUGIN_DIR/scripts/display-manager-supervisor.sh"
+chmod 755 "$PLUGIN_DIR/scripts/display-manager-supervisor.sh"
 
 [ -x "$PYTHON" ] || {
     echo "[ERROR] Python interpreter not found: $PYTHON"
