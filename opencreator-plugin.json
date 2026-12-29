@@ -2,8 +2,8 @@
 {
   "id": "display-manager",
   "name": "OpenCreator Display Manager",
-  "version": "1.6.0",
-  "description": "Switch between HappyScreen, GrumpyScreen and HelixScreen (with oc-switchscreen) using Klipper macros. Tunneled mode is not supported or tested, and no support is provided for its use in Tunneled mode.",
+  "version": "1.7.0",
+  "description": "Switch between HappyScreen, GrumpyScreen and HelixScreen (with oc-switchscreen) using Klipper macros. For tunneled mode there is oc-tunneled-display-manager, for the SBC: only one of the two is installed.",
   "install_on": "printer",
   "requires": {
     "models": ["Creator5", "Creator5Pro"],

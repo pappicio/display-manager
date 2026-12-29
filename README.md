@@ -13,6 +13,17 @@
 
 # 
 
+## Printer or SBC?
+
+| Where | Plugin |
+|---|---|
+| **Creator 5** (this one, native C) | `oc-plugin install https://github.com/pappicio/display-manager` |
+| **SBC** (Python, nothing stays in memory on the printer) | `oc-plugin install https://github.com/pappicio/oc-tunneled-display-manager` |
+
+Only one of the two is installed. If an SBC is found this installer asks where, and with 256 MB of memory it proposes the SBC. In
+tunneled mode use the one of the SBC. To move it there: `oc-plugin remove display-manager` here, then install the other one: the
+screen that is on stays on.
+
 # Screen Selection
 
 # 

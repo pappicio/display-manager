@@ -2,8 +2,18 @@
 #!/opt/bin/sh
 set -eu
 
+HERE="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+# one Display Manager is enough: stop if the SBC has its own. An update only says it
+sh "$HERE/scripts/oc-side.sh" only oc-tunneled-display-manager "Display Manager" 0 "${1:-}"
+OC_PEER_OUT="$(mktemp 2>/dev/null || echo "/tmp/oc-peer.$$")"; export OC_PEER_OUT    # its answers, for the question below
 # Other side (SoC / SBC), mDNS, API Server and Mode Monitor: asks, and installs only what is missing. Never fatal.
-sh "$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/scripts/oc-peer.sh" soc "${1:-}" || true
+OC_PEER_KEEP=1 sh "$HERE/scripts/oc-peer.sh" soc "${1:-}" || true
+if [ "${1:-}" != --update ]; then
+    # here or on the SBC?
+    OC_SBC_NOTE="It works in tunneled mode too" \
+        sh "$HERE/scripts/oc-side.sh" choose oc-tunneled-display-manager "Display Manager" 0 --any-size || { rm -f "$OC_PEER_OUT"; exit 1; }
+fi
+rm -f "$OC_PEER_OUT"
 
 # opencreator-mdns provides opencreatorsoc.local / opencreatorsbc.local.
 # New install: required. Update of an installed plugin: only a warning.
