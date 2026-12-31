@@ -6,7 +6,7 @@ HERE="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 # one Display Manager is enough: stop if the SBC has its own. An update only says it
 sh "$HERE/scripts/oc-side.sh" only oc-tunneled-display-manager "Display Manager" 0 "${1:-}"
 OC_PEER_OUT="$(mktemp 2>/dev/null || echo "/tmp/oc-peer.$$")"; export OC_PEER_OUT    # its answers, for the question below
-# Other side (SoC / SBC), mDNS, API Server and Mode Monitor: asks, and installs only what is missing. Never fatal.
+# Other side (SoC / SBC), API Server and Mode Monitor: asks, and installs only what is missing. Never fatal.
 OC_PEER_KEEP=1 sh "$HERE/scripts/oc-peer.sh" soc "${1:-}" || true
 if [ "${1:-}" != --update ]; then
     # here or on the SBC?
@@ -15,19 +15,7 @@ if [ "${1:-}" != --update ]; then
 fi
 rm -f "$OC_PEER_OUT"
 
-# opencreator-mdns provides opencreatorsoc.local / opencreatorsbc.local.
-# New install: required. Update of an installed plugin: only a warning.
 PLUGINS_DIR="$(dirname -- "${OC_PLUGIN_DIR:-/usr/data/opencreator/plugins/this}")"
-if [ ! -f "$PLUGINS_DIR/opencreator-mdns/opencreator-plugin.json" ]; then
-    if [ "${1:-}" = "--update" ]; then
-        echo "WARNING: opencreator-mdns is not installed. Install it with:"
-        echo "  oc-plugin install https://github.com/pappicio/opencreator-mdns"
-    else
-        echo "ERROR: opencreator-mdns is required. Install it first, then retry:"
-        echo "  oc-plugin install https://github.com/pappicio/opencreator-mdns"
-        exit 1
-    fi
-fi
 
 PLUGIN_DIR="${OC_PLUGIN_DIR:-$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)}"
 PLUGIN_DATA="${OC_PLUGIN_DATA:?OC_PLUGIN_DATA is not set}"
