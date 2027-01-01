@@ -403,7 +403,10 @@ switchscreen() {
         log "ERROR: $SWITCHSCREEN is missing or too old: update OpenCreator"
         return 1
     fi
-    OUTPUT="$(sh "$SWITCHSCREEN" "$1" 2>&1)"
+    # with 256 MB of memory oc-switchscreen wants to be told that the user knows it: install.sh has asked
+    FORCE=""
+    if [ "$1" = helix ] && [ "$(awk '/^MemTotal:/ {print $2; exit}' /proc/meminfo 2>/dev/null)" -lt 393216 ] 2>/dev/null; then FORCE=--force; fi
+    OUTPUT="$(sh "$SWITCHSCREEN" "$1" $FORCE 2>&1)"
     RESULT=$?
     log "oc-switchscreen $1 (exit $RESULT): $OUTPUT"
     return "$RESULT"

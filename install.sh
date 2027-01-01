@@ -186,6 +186,22 @@ echo "[OK] GrumpyScreen verified."
 echo
 echo "========== HELIXSCREEN =========="
 
+# the same limit as in oc-switchscreen: on a printer with 256 MB of memory HelixScreen only if the user wants it all the same.
+# The answers are those of bridge/oc-screen of the API Server
+NO_HELIX=/usr/data/opencreator/.helix-no; KEEP_HELIX=/usr/data/opencreator/.helix-keep
+MEM_KB="$(awk '/^MemTotal:/ {print $2; exit}' /proc/meminfo 2>/dev/null)"
+SMALL=0; [ "${MEM_KB:-999999}" -ge 393216 ] || SMALL=1
+if [ "$SMALL" = 1 ] && [ ! -f "$HELIX_BIN" ] && [ ! -f "$NO_HELIX" ] && ( : < /dev/tty > /dev/tty ) 2>/dev/null; then
+    printf 'This printer has only 256 MB of memory. HelixScreen is not recommended: it can run the printer out of memory.\nInstall HelixScreen anyway? [y/N]: ' > /dev/tty
+    read -r ANSWER < /dev/tty || ANSWER=""
+    case "$ANSWER" in
+        y|Y|yes|YES|Yes) SMALL=0; : > "$KEEP_HELIX" ;;
+        *) : > "$NO_HELIX" ;;
+    esac
+fi
+if [ "$SMALL" = 1 ] && [ ! -f "$HELIX_BIN" ]; then
+    echo "[INFO] This printer has 256 MB of memory: HelixScreen is not installed."
+else
 if [ -f "$HELIX_BIN" ]; then
     echo "[OK] HelixScreen already exists: $HELIX_BIN"
 else
@@ -231,6 +247,7 @@ if [ ! -f "$HELIX_BIN" ]; then
 fi
 
 echo "[OK] HelixScreen verified."
+fi
 
 echo
 echo "========== HAPPYSCREEN =========="
@@ -347,7 +364,7 @@ fi
 echo
 echo "========== INSTALLATION SUMMARY =========="
 echo "[OK] GrumpyScreen: $GRUMPY_BIN"
-echo "[OK] HelixScreen: $HELIX_BIN"
+[ ! -f "$HELIX_BIN" ] || echo "[OK] HelixScreen: $HELIX_BIN"
 echo "[OK] Display Manager source: $SOURCE"
 echo "[OK] Supervisor source: $SUPERVISOR_SOURCE"
 echo "[OK] Screens switched by: $SWITCHSCREEN"
